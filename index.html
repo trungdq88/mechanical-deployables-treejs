@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>%F0%9F%8F%97</text></svg>">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mechanical Deployables</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #101318; color: #cdd6e0; font: 13px/1.5 ui-monospace, Menlo, monospace;
+         overflow: hidden; }
+  header { padding: 20px 24px 2px; }
+  h1 { font-size: 17px; color: #7dd3fc; letter-spacing: 2px; }
+  .sub { color: #5c6874; margin-top: 4px; max-width: 640px; }
+  .sub a { color: #8fa1b3; }
+  #switch { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 24px; }
+  button { background: #232a35; color: #cdd6e0; border: 1px solid #333c4a; padding: 5px 12px;
+           font: inherit; cursor: pointer; border-radius: 3px; }
+  button:hover { background: #2d3542; }
+  button.on { background: #7dd3fc; color: #101318; border-color: #7dd3fc; }
+  button.danger { color: #fca5a5; }
+  #gl { position: fixed; inset: 0; z-index: -1; }
+  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1;
+          background: rgba(23, 27, 34, 0.94); border-top: 1px solid #333c4a;
+          user-select: none; }
+  #dock-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+              border-bottom: 1px solid #262c36; flex-wrap: wrap; }
+  #actions { display: flex; gap: 8px; }
+  #explode-wrap { display: flex; align-items: center; gap: 8px; color: #8fa1b3;
+                  margin-left: 12px; }
+  #explode-wrap input { width: 140px; accent-color: #7dd3fc; }
+  #explode-wrap b { color: #7dd3fc; }
+  #audit { margin-left: auto; color: #86efac; }
+  #audit.bad { color: #fca5a5; }
+  #scrub-wrap { display: flex; align-items: center; gap: 8px; flex: 1;
+                min-width: 260px; color: #8fa1b3; margin-left: 12px; }
+  #scrub { flex: 1; accent-color: #7dd3fc; }
+  #tl-time { color: #7dd3fc; white-space: nowrap; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<header>
+  <h1>MECHANICAL DEPLOYABLES</h1>
+  <p class="sub">Self-assembling three.js structures. Each machine rises out of the ground
+  part by part, retracts to bare ground, and collapses under gravity when destroyed.
+  Drag to orbit. Built against <a href="mechanical-deployment-animation.md">the spec</a> ·
+  <a href="https://github.com/trungdq88/mechanical-deployables-treejs">source on GitHub</a>.</p>
+</header>
+<nav id="switch"></nav>
+<canvas id="gl"></canvas>
+
+<div id="dock">
+  <div id="dock-bar">
+    <span id="actions">
+      <button data-clip="deploy">deploy</button>
+      <button data-clip="retract">retract</button>
+      <button data-clip="destroyed" class="danger">destroy</button>
+      <button id="mutebtn" class="on">🔊 mute</button>
+    </span>
+    <span id="scrub-wrap">
+      <button id="tl-play" title="play / pause from the slider (Space)">▶</button>
+      <input type="range" id="scrub" min="0" max="1" step="0.01" value="0">
+      <span id="tl-time"></span>
+    </span>
+    <span id="explode-wrap">explode
+      <input type="range" id="explode" min="0" max="1.5" step="0.01" value="0">
+      <b id="explodev">0</b>
+    </span>
+    <span id="audit"></span>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createSampleAudio } from './lib/sounds.js';
+import { validateDeployable } from './lib/contract.js';
+import { auditProvenance, auditOverlap, auditExposure, auditAttachment } from './lib/audit.js';
+import createWatchtower from './lib/models/watchtower.js';
+import createSentry from './lib/models/sentry.js';
+import createCoalFactory from './lib/models/coalfactory.js';
+import createHouse from './lib/models/house.js';
+import createSkyscraper from './lib/models/skyscraper.js';
+import createRailgun from './lib/models/railgun.js';
+import createAutomaton from './lib/models/automaton.js';
+import createDish from './lib/models/dish.js';
+import createBridge from './lib/models/bridge.js';
+import createCrane from './lib/models/crane.js';
+import createColossus from './lib/models/colossus.js';
+
+const MODELS = [createWatchtower, createSentry, createCoalFactory, createHouse,
+                createSkyscraper, createRailgun, createAutomaton, createDish,
+                createBridge, createCrane, createColossus];
+
+const sfx = createSampleAudio();
+addEventListener('pointerdown', () => sfx.unlock());
+let muted = false;
+const playSound = (e) => { if (!muted) sfx.play(e); };
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const switchEl = document.getElementById('switch');
+const tlTimeEl = document.getElementById('tl-time');
+const playBtn = document.getElementById('tl-play');
+const scrubIn = document.getElementById('scrub');
+const explodeIn = document.getElementById('explode');
+const explodeLabel = document.getElementById('explodev');
+const auditEl = document.getElementById('audit');
+const entries = [];
+let active = 0;
+
+MODELS.forEach((factory, i) => {
+  const rig = factory({ THREE, playSound });
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x14171c);
+  scene.add(new THREE.HemisphereLight(0xbdd0e4, 0x4a4238, 1.5));
+  const sun = new THREE.DirectionalLight(0xfff2dd, 3.0);
+  sun.position.set(8, 12, 5);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  for (const [k, v] of [['left', -6], ['right', 6], ['top', 6], ['bottom', -6]]) {
+    sun.shadow.camera[k] = v;
+  }
+  scene.add(sun);
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(30, 44).rotateX(-Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: 0x3a3d33, roughness: 1 }));
+  ground.receiveShadow = true;
+  scene.add(ground);
+  scene.add(new THREE.PolarGridHelper(10, 8, 5, 36, 0x3a4150, 0x262c36));
+  scene.add(rig.root);
+
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 120);
+  camera.position.set(6.5, 5, 8.5);
+  const controls = new OrbitControls(camera, canvas);
+  controls.target.set(0, 1.4, 0);
+  controls.enableDamping = true;
+  controls.minDistance = 4;
+  controls.maxDistance = 30;
+  controls.enabled = false;
+
+  const b = document.createElement('button');
+  b.textContent = rig.name;
+  b.onclick = () => show(i);
+  switchEl.appendChild(b);
+
+  entries.push({ rig, scene, camera, controls, seen: false, clip: 'deploy' });
+});
+
+function auditOf(e) {
+  if (!e.audit) {
+    e.audit = [
+      ...validateDeployable(e.rig),
+      ...auditProvenance(e.rig, THREE),
+      ...auditOverlap(e.rig, THREE),
+      ...auditExposure(e.rig, THREE),
+      ...auditAttachment(e.rig, THREE),
+    ];
+    if (e.audit.length) console.warn(`${e.rig.name} audit issues:`, e.audit);
+  }
+  return e.audit;
+}
+
+function show(i) {
+  entries[active].controls.enabled = false;
+  active = i;
+  const e = entries[i];
+  e.controls.enabled = true;
+  const problems = auditOf(e);
+  auditEl.textContent = problems.length
+    ? `⚠ ${problems.length} audit issues (see console)`
+    : '✓ contract & audits clean';
+  auditEl.classList.toggle('bad', problems.length > 0);
+  [...switchEl.children].forEach((b, k) => b.classList.toggle('on', k === i));
+  e.rig.setExplode(+explodeIn.value);
+  scrubIn.max = e.rig.duration(e.clip);
+  if (!e.seen) {
+    e.seen = true;
+    setTimeout(() => { if (entries[active] === e) e.rig.play('deploy'); }, 250);
+  }
+}
+
+for (const b of document.querySelectorAll('#actions button[data-clip]')) {
+  b.onclick = () => {
+    const e = entries[active];
+    e.clip = b.dataset.clip;
+    scrubIn.max = e.rig.duration(e.clip);
+    e.rig.play(b.dataset.clip);
+  };
+}
+const muteBtn = document.getElementById('mutebtn');
+muteBtn.onclick = () => {
+  muted = !muted;
+  sfx.unlock();
+  muteBtn.textContent = muted ? '🔇 unmute' : '🔊 mute';
+  muteBtn.classList.toggle('on', !muted);
+};
+
+explodeIn.oninput = () => {
+  explodeLabel.textContent = (+explodeIn.value).toFixed(2);
+  entries[active].rig.setExplode(+explodeIn.value);
+};
+
+function togglePlay() {
+  const e = entries[active];
+  if (e.rig.playing()) { e.rig.stop(); return; }
+  const dur = e.rig.duration(e.clip);
+  const from = e.rig.time() >= dur - 1e-6 ? 0 : e.rig.time();
+  e.rig.play(e.clip, { from });
+}
+playBtn.onclick = togglePlay;
+addEventListener('keydown', (ev) => {
+  if (ev.code !== 'Space' || /INPUT|BUTTON|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+  ev.preventDefault();
+  togglePlay();
+});
+
+let scrubbing = false;
+scrubIn.addEventListener('pointerdown', () => { scrubbing = true; });
+addEventListener('pointerup', () => { scrubbing = false; });
+scrubIn.oninput = () => {
+  const e = entries[active];
+  e.rig.setTime(e.clip, +scrubIn.value);
+};
+
+entries.show = show;
+entries.activeIndex = () => active;
+window.gallery = entries;
+
+function resize() {
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  for (const e of entries) {
+    e.camera.aspect = innerWidth / innerHeight;
+    e.camera.updateProjectionMatrix();
+  }
+}
+addEventListener('resize', resize);
+resize();
+show(0);
+
+let last = performance.now();
+renderer.setAnimationLoop((now) => {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const e = entries[active];
+  e.rig.update(dt);
+  e.controls.update();
+  if (!scrubbing) scrubIn.value = e.rig.time();
+  tlTimeEl.textContent = `${e.rig.time().toFixed(2)} / ${e.rig.duration(e.clip).toFixed(2)}s`;
+  playBtn.textContent = e.rig.playing() ? '⏸' : '▶';
+  renderer.render(e.scene, e.camera);
+});
+</script>
+</body>
+</html>
