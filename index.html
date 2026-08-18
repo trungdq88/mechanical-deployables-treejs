@@ -82,6 +82,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createSampleAudio } from './lib/sounds.js';
 import { validateDeployable } from './lib/contract.js';
 import { auditProvenance, auditOverlap, auditExposure, auditAttachment } from './lib/audit.js';
@@ -107,9 +108,46 @@ let muted = false;
 const playSound = (e) => { if (!muted) sfx.play(e); };
 
 const canvas = document.getElementById('gl');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true,
+                                           powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+
+// One shared stage: scene, lights, ground and environment are built once and
+// the active rig's root is swapped in, instead of 11 duplicate scenes.
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14171c);
+scene.fog = new THREE.Fog(0x14171c, 24, 58);
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  scene.environment = pmrem.fromScene(room, 0.04).texture;
+  scene.environmentIntensity = 0.45;
+  room.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+  pmrem.dispose();
+}
+scene.add(new THREE.HemisphereLight(0xbdd0e4, 0x45423c, 0.8));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.6);
+sun.position.set(8, 12, 5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.normalBias = 0.03;
+sun.shadow.bias = -0.0002;
+for (const [k, v] of [['left', -9], ['right', 9], ['top', 9], ['bottom', -9]]) {
+  sun.shadow.camera[k] = v;
+}
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0x9db8d8, 0.5);
+fill.position.set(-7, 6, -6);
+scene.add(fill);
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(60, 64).rotateX(-Math.PI / 2),
+  new THREE.MeshStandardMaterial({ color: 0x36382f, roughness: 1, metalness: 0 }));
+ground.receiveShadow = true;
+scene.add(ground);
+scene.add(new THREE.PolarGridHelper(10, 8, 5, 36, 0x3a4150, 0x262c36));
 
 const switchEl = document.getElementById('switch');
 const tlTimeEl = document.getElementById('tl-time');
@@ -123,25 +161,6 @@ let active = 0;
 
 MODELS.forEach((factory, i) => {
   const rig = factory({ THREE, playSound });
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x14171c);
-  scene.add(new THREE.HemisphereLight(0xbdd0e4, 0x4a4238, 1.5));
-  const sun = new THREE.DirectionalLight(0xfff2dd, 3.0);
-  sun.position.set(8, 12, 5);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
-  for (const [k, v] of [['left', -6], ['right', 6], ['top', 6], ['bottom', -6]]) {
-    sun.shadow.camera[k] = v;
-  }
-  scene.add(sun);
-  const ground = new THREE.Mesh(
-    new THREE.CircleGeometry(30, 44).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({ color: 0x3a3d33, roughness: 1 }));
-  ground.receiveShadow = true;
-  scene.add(ground);
-  scene.add(new THREE.PolarGridHelper(10, 8, 5, 36, 0x3a4150, 0x262c36));
-  scene.add(rig.root);
 
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 120);
   camera.position.set(6.5, 5, 8.5);
@@ -157,7 +176,7 @@ MODELS.forEach((factory, i) => {
   b.onclick = () => show(i);
   switchEl.appendChild(b);
 
-  entries.push({ rig, scene, camera, controls, seen: false, clip: 'deploy' });
+  entries.push({ rig, camera, controls, seen: false, clip: 'deploy' });
 });
 
 function auditOf(e) {
@@ -176,8 +195,10 @@ function auditOf(e) {
 
 function show(i) {
   entries[active].controls.enabled = false;
+  scene.remove(entries[active].rig.root);
   active = i;
   const e = entries[i];
+  scene.add(e.rig.root);
   e.controls.enabled = true;
   const problems = auditOf(e);
   auditEl.textContent = problems.length
@@ -260,9 +281,11 @@ renderer.setAnimationLoop((now) => {
   e.rig.update(dt);
   e.controls.update();
   if (!scrubbing) scrubIn.value = e.rig.time();
-  tlTimeEl.textContent = `${e.rig.time().toFixed(2)} / ${e.rig.duration(e.clip).toFixed(2)}s`;
-  playBtn.textContent = e.rig.playing() ? '⏸' : '▶';
-  renderer.render(e.scene, e.camera);
+  const label = `${e.rig.time().toFixed(2)} / ${e.rig.duration(e.clip).toFixed(2)}s`;
+  if (tlTimeEl.textContent !== label) tlTimeEl.textContent = label;
+  const glyph = e.rig.playing() ? '⏸' : '▶';
+  if (playBtn.textContent !== glyph) playBtn.textContent = glyph;
+  renderer.render(scene, e.camera);
 });
 </script>
 </body>
