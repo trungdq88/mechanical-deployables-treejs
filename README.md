@@ -1,6 +1,6 @@
 # Mechanical Deployables
 
-https://github.com/trungdq88/mechanical-deployables-treejs
+https://trungdq88.github.io/mechanical-deployables-treejs/
 
 Self-assembling structures for three.js. Every machine rises out of the ground part by
 part — telescoping, screwing, hinging — retracts back to bare ground, and collapses
